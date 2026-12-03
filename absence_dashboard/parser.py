@@ -1,6 +1,6 @@
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 # Keyed on the first two lowercased characters, so this matches both the abbreviated
 # ("Mo", "Di", ...) and full ("Montag", "Dienstag", ...) German weekday names real
@@ -38,7 +38,10 @@ def build_date_map(ws, year: int = None, today: date = None) -> dict:
 
     A column whose weekday cell doesn't resolve to a recognized abbreviation, or that has
     no week number yet established (nothing seen so far to forward-fill from), is left out
-    of the map entirely. The year is bumped by one internally whenever an explicit week
+    of the map entirely. A blank week cell is not blindly forward-filled, though: when a
+    column's weekday doesn't come after the previous column's (e.g. a new "Montag"), it
+    starts the following week — a merged week cell that was left empty in the real file
+    (KW50 in production) otherwise silently dated that whole week one week early. The year is bumped by one internally whenever an explicit week
     number decreases moving left to right, so a sheet spanning a December-January
     boundary is still dated correctly.
 
@@ -70,7 +73,8 @@ def build_date_map(ws, year: int = None, today: date = None) -> dict:
 
 
 def _dated_columns(ws) -> list:
-    """(col_idx, week_number, weekday) for every column that can be dated, in order."""
+    """(col_idx, week_number, weekday) for every column that can be dated, in order.
+    week_number is None where the week cell is blank."""
     max_col = ws.max_column or 5
     if max_col < 6:
         return []
@@ -79,7 +83,7 @@ def _dated_columns(ws) -> list:
     weekday_row = next(ws.iter_rows(min_row=2, max_row=2, min_col=1, max_col=max_col, values_only=True))
 
     columns = []
-    last_week = None
+    week_seen = False
     for col_idx in range(6, max_col + 1):
         cw_cell = str(header_row[col_idx - 1] or "")
         wd_cell = str(weekday_row[col_idx - 1] or "").strip().lower()[:2]
@@ -87,9 +91,9 @@ def _dated_columns(ws) -> list:
 
         if week_digits:
             week_number = int(week_digits)
-            last_week = week_number
-        elif last_week is not None:
-            week_number = last_week  # merged cell — carry the last explicit week forward
+            week_seen = True
+        elif week_seen:
+            week_number = None  # blank (usually merged) cell — dated from the previous column
         else:
             continue  # no week number established yet; can't date this column
 
@@ -103,12 +107,20 @@ def _date_columns(columns: list, year: int) -> dict:
     """Date each column starting in `year`, rolling over whenever the week number drops.
     Raises ValueError if a week number doesn't exist in its year."""
     result = {}
-    last_week = None
+    last_week, prev = None, None
     for col_idx, week_number, weekday in columns:
-        if last_week is not None and week_number < last_week:
-            year += 1
-        last_week = week_number
-        result[col_idx] = date.fromisocalendar(year, week_number, weekday)
+        if week_number is None:
+            # No label: same week as the previous column, unless the weekday doesn't move
+            # forward — then it's the next week.
+            day = prev + timedelta(days=weekday - prev.isoweekday())
+            if weekday <= prev.isoweekday():
+                day += timedelta(weeks=1)
+        else:
+            if last_week is not None and week_number < last_week:
+                year += 1
+            day = date.fromisocalendar(year, week_number, weekday)
+        year, last_week = day.isocalendar()[:2]
+        result[col_idx] = prev = day
     return result
 
 def parse_members(ws, date_map: dict = None) -> tuple:

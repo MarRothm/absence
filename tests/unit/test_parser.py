@@ -119,6 +119,38 @@ class TestBuildDateMap:
         assert dm[10] == date(2026, 5, 1)
         assert dm[11] == date(2026, 5, 4)
 
+    def test_missing_week_label_inferred_from_weekday_sequence(self):
+        # Regression test for a real production file: the merged KW50 header cell was
+        # left blank, so KW49 was forward-filled over the KW50 columns and every absence
+        # in KW50 (e.g. 08.12.2026) was shown one week early (01.12.2026). A new Monday
+        # (weekday not after the previous column's) starts a new week even without a label.
+        ws = self._make_ws([
+            ("KW49", "Montag"), (None, "Dienstag"), (None, "Mittwoch"),
+            (None, "Donnerstag"), (None, "Freitag"),
+            (None, "Montag"), (None, "Dienstag"), (None, "Mittwoch"),
+            (None, "Donnerstag"), (None, "Freitag"),
+            ("KW51", "Montag"),
+        ])
+        dm = build_date_map(ws, year=2026)
+        assert dm[6] == date(2026, 11, 30)
+        assert dm[10] == date(2026, 12, 4)
+        assert dm[11] == date(2026, 12, 7)
+        assert dm[12] == date(2026, 12, 8)
+        assert dm[15] == date(2026, 12, 11)
+        assert dm[16] == date(2026, 12, 14)
+
+    def test_missing_week_label_inferred_across_year_rollover(self):
+        ws = self._make_ws([
+            ("KW53", "Montag"), (None, "Freitag"), (None, "Montag"), (None, "Dienstag"),
+            ("KW2", "Montag"),
+        ])
+        dm = build_date_map(ws, year=2026)
+        assert dm[6] == date(2026, 12, 28)
+        assert dm[7] == date(2027, 1, 1)
+        assert dm[8] == date(2027, 1, 4)
+        assert dm[9] == date(2027, 1, 5)
+        assert dm[10] == date(2027, 1, 11)
+
     def test_merged_week_number_cell_across_year_rollover(self):
         ws = self._make_ws([
             ("KW52", "Montag"), (None, "Dienstag"), ("KW1", "Montag"), (None, "Dienstag"),
@@ -203,7 +235,7 @@ class TestParseMembers:
         ws.cell(row=3, column=3, value="X")   # uppercase X in filter
         ws.cell(row=3, column=4, value="Frank")
         ws.cell(row=3, column=6, value="X")   # uppercase absence marker
-        members, _ = parse_members(ws)
+        members, _ = parse_members(ws, date_map=build_date_map(ws, year=2026))
         assert len(members) == 1
         assert members[0].name == "Frank"
         assert date(2026, 4, 27) in members[0].absence_days
